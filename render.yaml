@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: cookiecast-api
+    env: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    envVars:
+      - key: ALLOWED_ORIGINS
+        value: "*"
+      - key: ADMIN_PASSWORD
+        generateValue: true
