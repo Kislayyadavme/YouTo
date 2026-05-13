@@ -101,6 +101,7 @@ async def download(
     format: str = Form("mp4"),
     quality: str = Form("best"),
 ):
+    url = url.split("&")[0].split("?si=")[0].strip()
     if not YOUTUBE_RE.match(url):
         raise HTTPException(400, "Invalid YouTube URL")
     if format not in {"mp4", "mp3"}:
@@ -163,3 +164,8 @@ async def download(
         media_type="audio/mpeg" if format == "mp3" else "video/mp4",
         background=BackgroundTask(shutil.rmtree, workdir, True),
     )
+
+
+@app.get("/get")
+async def download_get(url: str, format: str = "mp4", quality: str = "720"):
+    return await download(url=url, format=format, quality=quality)
