@@ -1,6 +1,3 @@
-"""
-Cookiecast downloader backend.
-"""
 import os, re, base64, shutil, tempfile, time, uuid
 from pathlib import Path
 from typing import Optional
@@ -24,18 +21,17 @@ app.add_middleware(
 DATA_DIR     = Path(tempfile.gettempdir()) / "cookiecast"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 COOKIES_PATH = DATA_DIR / "cookies.txt"
-
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
-YOUTUBE_RE     = re.compile(r"^https?://(www\.|m\.)?(youtube\.com|youtu\.be)/", re.I)
+YOUTUBE_RE = re.compile(r"^https?://(www\.|m\.)?(youtube\.com|youtu\.be)/", re.I)
 
 def load_cookies_from_env():
     b64 = os.environ.get("COOKIES_B64", "")
     if b64 and not COOKIES_PATH.exists():
         try:
             COOKIES_PATH.write_bytes(base64.b64decode(b64))
-            print("✅ Cookies loaded from env")
+            print("Cookies loaded from env")
         except Exception as e:
-            print(f"⚠️ Cookie load failed: {e}")
+            print(f"Cookie load failed: {e}")
 
 load_cookies_from_env()
 
@@ -52,8 +48,51 @@ def require_admin(x_admin_password: Optional[str] = Header(None)):
         raise HTTPException(401, "Invalid admin password")
     return True
 
+def get_ydl_opts(fmt: str, quality: str, out_template: str) -> dict:
+    # Try multiple clients — tv_embedded never needs signature solving
+    clients = ["tv_embedded", "android_vr", "web_creator"]
+
+    if fmt == "mp3":
+        format_str = "bestaudio/best"
+    else:
+        q = quality.replace("p", "")
+        if quality == "best":
+            format_str = "bestvideo+bestaudio/best"
+        else:
+            format_str = f"bestvideo[height<={q}]+bestaudio/best"
+
+    opts = {
+        "format"    : format_str,
+        "outtmpl"   : out_template,
+        "quiet"     : True,
+        "noprogress": True,
+        "geo_bypass": True,
+        "retries"   : 5,
+        "merge_output_format": "mp4",
+        "extractor_args": {
+            "youtube": {
+                "player_client": clients,
+            }
+        },
+        "http_headers": {
+            "User-Agent": "com.google.android.youtube/19.29.37 (Linux; U; Android 14) gzip",
+        },
+    }
+
+    if COOKIES_PATH.exists():
+        opts["cookiefile"] = str(COOKIES_PATH)
+
+    if fmt == "mp3":
+        opts["postprocessors"] = [{
+            "key"             : "FFmpegExtractAudio",
+            "preferredcodec"  : "mp3",
+            "preferredquality": "320",
+        }]
+
+    return opts
+
 @app.get("/")
-def health():
+def root():
     load_cookies_from_env()
     return {"ok": True, "service": "cookiecast", "cookies": COOKIES_PATH.exists()}
 
@@ -65,13 +104,15 @@ def ping():
 @app.post("/admin/cookies", dependencies=[Depends(require_admin)])
 async def upload_cookies(cookies: UploadFile = File(...)):
     data = await cookies.read()
-    if not data: raise HTTPException(400, "Empty file")
+    if not data:
+        raise HTTPException(400, "Empty file")
     COOKIES_PATH.write_bytes(data)
     return {"ok": True, "size": len(data), "saved_at": int(time.time())}
 
 @app.delete("/admin/cookies", dependencies=[Depends(require_admin)])
 def delete_cookies():
-    if COOKIES_PATH.exists(): COOKIES_PATH.unlink()
+    if COOKIES_PATH.exists():
+        COOKIES_PATH.unlink()
     return {"ok": True}
 
 @app.get("/admin/cookies")
@@ -82,29 +123,15 @@ async def admin_ui(x_admin_password: Optional[str] = Header(None)):
         if not COOKIES_PATH.exists():
             return JSONResponse({"present": False})
         st = COOKIES_PATH.stat()
-        return JSONResponse({"present": True, "size": st.st_size, "updated_at": int(st.st_mtime)})
+        return JSONResponse({
+            "present"   : True,
+            "size"      : st.st_size,
+            "updated_at": int(st.st_mtime),
+        })
     html = Path(__file__).parent / "admin.html"
     if html.exists():
         return HTMLResponse(html.read_text())
     return JSONResponse({"present": COOKIES_PATH.exists()})
-
-def get_format(fmt: str, quality: str) -> str:
-    return "bestaudio/best" if fmt == "mp3" else "best"  # always works
-    # old code below (disabled)
-    """Always returns a working format string with multiple fallbacks."""
-    if fmt == "mp3":
-        return "bestaudio/best"
-    # Video format with many fallbacks — never fails
-    if quality == "best":
-        return "bestvideo+bestaudio/best"
-    q = quality.replace("p","")
-    return (
-        f"bestvideo[height<={q}][ext=mp4]+bestaudio[ext=m4a]/"
-        f"bestvideo[height<={q}]+bestaudio/"
-        f"bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
-        f"bestvideo+bestaudio/"
-        f"best"
-    )
 
 def do_download(url: str, format: str = "mp4", quality: str = "720"):
     load_cookies_from_env()
@@ -117,48 +144,26 @@ def do_download(url: str, format: str = "mp4", quality: str = "720"):
 
     workdir      = Path(tempfile.mkdtemp(prefix="cc_"))
     out_template = str(workdir / f"{uuid.uuid4().hex}.%(ext)s")
-    fmt          = get_format(format, quality)
-
-    ydl_opts = {
-        "format"    : fmt,
-        "outtmpl"   : out_template,
-        "quiet"     : True,
-        "noprogress": True,
-        "geo_bypass": True,
-        "retries"   : 5,
-        "extractor_args": {
-            "youtube": {
-                "player_client": ["ios", "android", "web"],
-            }
-        },
-    }
-
-    if format == "mp3":
-        ydl_opts["postprocessors"] = [{
-            "key"             : "FFmpegExtractAudio",
-            "preferredcodec"  : "mp3",
-            "preferredquality": "320",
-        }]
-    else:
-        ydl_opts["merge_output_format"] = "mp4"
-
-    if COOKIES_PATH.exists():
-        ydl_opts["cookiefile"] = str(COOKIES_PATH)
+    ydl_opts     = get_ydl_opts(format, quality, out_template)
 
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info  = ydl.extract_info(url, download=True)
-            final = Path(ydl.prepare_filename(info))
+            info = ydl.extract_info(url, download=True)
+
+            # Find output file
             if format == "mp3":
-                final = final.with_suffix(".mp3")
-            elif not final.exists():
-                # find any mp4 in workdir
-                mp4s = list(workdir.glob("*.mp4"))
-                if mp4s:
-                    final = mp4s[0]
-                else:
-                    files = list(workdir.iterdir())
-                    if files: final = files[0]
+                files = list(workdir.glob("*.mp3"))
+            else:
+                files = list(workdir.glob("*.mp4"))
+
+            if not files:
+                files = [f for f in workdir.iterdir() if f.is_file()]
+
+            if not files:
+                raise Exception("No output file found")
+
+            final = sorted(files, key=lambda f: f.stat().st_size, reverse=True)[0]
+
     except yt_dlp.utils.DownloadError as e:
         shutil.rmtree(workdir, ignore_errors=True)
         raise HTTPException(400, f"yt-dlp error: {e}")
@@ -166,13 +171,10 @@ def do_download(url: str, format: str = "mp4", quality: str = "720"):
         shutil.rmtree(workdir, ignore_errors=True)
         raise HTTPException(500, f"Server error: {e}")
 
-    if not final.exists():
-        shutil.rmtree(workdir, ignore_errors=True)
-        raise HTTPException(500, "Output file not found")
-
     title    = (info.get("title") or "video").strip()
     safe     = re.sub(r"[^\w\-. ]+", "_", title)[:120]
-    filename = f"{safe}.{'mp3' if format == 'mp3' else 'mp4'}"
+    ext      = "mp3" if format == "mp3" else "mp4"
+    filename = f"{safe}.{ext}"
 
     return FileResponse(
         path=str(final),
@@ -182,7 +184,7 @@ def do_download(url: str, format: str = "mp4", quality: str = "720"):
     )
 
 @app.post("/download")
-async def download(
+async def download_post(
     url    : str = Form(...),
     format : str = Form("mp4"),
     quality: str = Form("720"),
