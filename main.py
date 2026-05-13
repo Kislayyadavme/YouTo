@@ -89,6 +89,8 @@ async def admin_ui(x_admin_password: Optional[str] = Header(None)):
     return JSONResponse({"present": COOKIES_PATH.exists()})
 
 def get_format(fmt: str, quality: str) -> str:
+    return "bestaudio/best" if fmt == "mp3" else "best"  # always works
+    # old code below (disabled)
     """Always returns a working format string with multiple fallbacks."""
     if fmt == "mp3":
         return "bestaudio/best"
